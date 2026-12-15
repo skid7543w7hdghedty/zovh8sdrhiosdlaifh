@@ -4660,6 +4660,7 @@ CMDs[#CMDs + 1] = {NAME = 'goto / to / tp [player]', DESC = 'Teleport to a playe
 CMDs[#CMDs + 1] = {NAME = 'aj [player]', DESC = 'Toggles Anti-Jump on a player (needs Adrenalin.win)'}
 CMDs[#CMDs + 1] = {NAME = 'mb [player]', DESC = 'Toggles Movement Breaker on a player (needs Adrenalin.win)'}
 CMDs[#CMDs + 1] = {NAME = 'sbs / sbm / sbf [player]', DESC = 'Speed Boost slow / medium / fast (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'id / playerid / pid [player]', DESC = 'Shows the player number that the ESP prints as [#id]'}
 CMDs[#CMDs + 1] = {NAME = 'freecam / fc', DESC = 'Allows you to freely move camera around the game'}
 CMDs[#CMDs + 1] = {NAME = 'freecampos / fcpos [X Y Z]', DESC = 'Moves / opens freecam in a certain position'}
 CMDs[#CMDs + 1] = {NAME = 'freecamwaypoint / fcwp [name]', DESC = 'Moves / opens freecam to a waypoint'}
@@ -8399,7 +8400,6 @@ addcmd('view',{'spectate','sp'},function(args, speaker)
 		end
 		viewing = Players[v]
 		workspace.CurrentCamera.CameraSubject = viewing.Character
-		notify('Spectate','Viewing ' .. Players[v].Name)
 		local function viewDiedFunc()
 			repeat wait() until Players[v].Character ~= nil and getRoot(Players[v].Character)
 			workspace.CurrentCamera.CameraSubject = viewing.Character
@@ -8428,7 +8428,6 @@ addcmd('unview',{'unspectate','spoff','unsp'},function(args, speaker)
 	StopFreecam()
 	if viewing ~= nil then
 		viewing = nil
-		notify('Spectate','View turned off')
 	end
 	if viewDied then
 		viewDied:Disconnect()
@@ -12184,6 +12183,42 @@ addcmd('sbf', {'speedboostfast', 'sbfast'}, function(args, speaker)
 	local plr = bridgeTarget(args, speaker, 'Speed Boost') if not plr then return end
 	local state, err = api.speedBoost(plr.Name, 'fast')
 	bridgeSay('Speed Boost', state, (state == 'on' and 'Fast boost ON for ' or 'Fast boost OFF for ') .. plr.Name, err)
+end)
+
+-- id <nickname>: shows the shared number that belongs to that player.
+-- Nickname / DisplayName only (exact first, then prefix) — a number is not
+-- accepted as input, otherwise you would be asking for an id you already have.
+addcmd('id', {'playerid', 'pid'}, function(args, speaker)
+	local query = getstring(1, args or {})
+	if query == nil or query == '' then
+		return notify('ID', 'Usage: id <nickname>')
+	end
+	local q = string.lower(query)
+	local exact, prefix, prefixCount = nil, nil, 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local n = string.lower(plr.Name)
+		local d = string.lower(plr.DisplayName or '')
+		if n == q or d == q then
+			exact = plr
+		elseif n:sub(1, #q) == q or d:sub(1, #q) == q then
+			prefixCount = prefixCount + 1
+			if not prefix then prefix = plr end
+		end
+	end
+	local target = exact or prefix
+	if not target then
+		return notify('ID', 'Player not found: ' .. query)
+	end
+	if target == Players.LocalPlayer then
+		return notify('ID', 'You have no id')
+	end
+	local reg = vrIds()
+	local id = reg.byName[target.Name]
+	local shown = id and ('#' .. tostring(id)) or 'no id yet'
+	local also = ''
+	local extra = prefixCount - 1
+	if not exact and extra > 0 then also = ' (+' .. tostring(extra) .. ' more)' end
+	notify('ID', target.Name .. ' = ' .. shown .. also, 3)
 end)
 
 addcmd('togglefling',{},function(args, speaker)
