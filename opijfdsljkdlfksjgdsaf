@@ -4649,9 +4649,17 @@ CMDs[#CMDs + 1] = {NAME = 'loopxray', DESC = 'Makes all parts in workspace trans
 CMDs[#CMDs + 1] = {NAME = 'unloopxray', DESC = 'Unloops xray'}
 CMDs[#CMDs + 1] = {NAME = 'togglexray', DESC = 'Toggles xray'}
 CMDs[#CMDs + 1] = {NAME = '', DESC = ''}
-CMDs[#CMDs + 1] = {NAME = 'spectate / view [player]', DESC = 'View a player'}
+CMDs[#CMDs + 1] = {NAME = 'spectate / view / sp [player]', DESC = 'View a player (nickname or [#id])'}
 CMDs[#CMDs + 1] = {NAME = 'viewpart / viewp [part name]', DESC = 'View a part'}
-CMDs[#CMDs + 1] = {NAME = 'unspectate / unview', DESC = 'Stops viewing player'}
+CMDs[#CMDs + 1] = {NAME = 'unspectate / unview / spoff / unsp', DESC = 'Stops viewing player'}
+CMDs[#CMDs + 1] = {NAME = 'fling [player]', DESC = 'One-shot fling another player (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'loopfling / lf [player]', DESC = 'Loop fling a player (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'unloopfling / unlf / lfoff', DESC = 'Stops loop flinging'}
+CMDs[#CMDs + 1] = {NAME = 'stats [player]', DESC = 'Opens the Teamers stats panel (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'goto / to / tp [player]', DESC = 'Teleport to a player (nickname or [#id])'}
+CMDs[#CMDs + 1] = {NAME = 'aj [player]', DESC = 'Toggles Anti-Jump on a player (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'mb [player]', DESC = 'Toggles Movement Breaker on a player (needs Adrenalin.win)'}
+CMDs[#CMDs + 1] = {NAME = 'sbs / sbm / sbf [player]', DESC = 'Speed Boost slow / medium / fast (needs Adrenalin.win)'}
 CMDs[#CMDs + 1] = {NAME = 'freecam / fc', DESC = 'Allows you to freely move camera around the game'}
 CMDs[#CMDs + 1] = {NAME = 'freecampos / fcpos [X Y Z]', DESC = 'Moves / opens freecam in a certain position'}
 CMDs[#CMDs + 1] = {NAME = 'freecamwaypoint / fcwp [name]', DESC = 'Moves / opens freecam to a waypoint'}
@@ -5540,8 +5548,121 @@ function removeTableMatches(tab,matches)
 	return resultTable
 end
 
+-- ============================================================
+-- Shared player IDs (1..999).
+--   * every other player gets a random unique number
+--   * a number that starts ANY nickname ("45misha23" -> 45) is skipped,
+--     so an ID never looks like the beginning of somebody's nickname
+--   * the local player never gets one
+--   * tags live in getgenv() so Adrenalin.win can print the same number
+-- Nothing here depends on Adrenalin; the display part simply reads the table.
+-- ============================================================
+VR_ID_KEY = "__VisualRuntimePlayerIds"
+
+function vrIds()
+	local reg = getgenv()[VR_ID_KEY]
+	if type(reg) ~= "table" then
+		reg = {}
+		getgenv()[VR_ID_KEY] = reg
+	end
+	if type(reg.byName) ~= "table" then reg.byName = {} end
+	if type(reg.revision) ~= "number" then reg.revision = 0 end
+	if type(reg.get) ~= "function" then
+		reg.get = function(name) return vrIds().byName[name] end
+	end
+	if type(reg.tag) ~= "function" then
+		reg.tag = function(name)
+			local id = vrIds().byName[name]
+			if id == nil then return "" end
+			return " [#" .. tostring(id) .. "]"
+		end
+	end
+	return reg
+end
+
+function vrIdsReserved()
+	local reserved = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local names = { plr.Name }
+		if type(plr.DisplayName) == "string" then names[#names + 1] = plr.DisplayName end
+		for _, text in ipairs(names) do
+			local digits = string.match(text, "^(%d+)")
+			local n = digits and tonumber(digits) or nil
+			if n and n >= 1 and n <= 999 then reserved[n] = true end
+		end
+	end
+	return reserved
+end
+
+function vrIdsRefresh()
+	local reg = vrIds()
+	local me = Players.LocalPlayer
+	local present = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= me then present[plr.Name] = true end
+	end
+	local changed = false
+	for name in pairs(reg.byName) do
+		if not present[name] then
+			reg.byName[name] = nil
+			changed = true
+		end
+	end
+	local reserved = vrIdsReserved()
+	reg.reserved = reserved
+	local used = {}
+	for name, id in pairs(reg.byName) do
+		if type(id) ~= "number" or reserved[id] or used[id] then
+			reg.byName[name] = nil
+			changed = true
+		else
+			used[id] = true
+		end
+	end
+	local free = {}
+	for id = 1, 999 do
+		if not reserved[id] and not used[id] then free[#free + 1] = id end
+	end
+	for name in pairs(present) do
+		if not reg.byName[name] and #free > 0 then
+			local pick = math.random(1, #free)
+			reg.byName[name] = table.remove(free, pick)
+			changed = true
+		end
+	end
+	if changed then reg.revision = reg.revision + 1 end
+	return reg
+end
+
+-- Keeps the table honest: new joiners get a tag, leavers free theirs, and a
+-- tag that a freshly joined "45misha" would make ambiguous is re-rolled.
+task.spawn(function()
+	pcall(vrIdsRefresh)
+	while true do
+		task.wait(2)
+		pcall(vrIdsRefresh)
+	end
+end)
+
 function getPlayersByName(Name)
 	local Name,Len,Found = string.lower(Name),#Name,{}
+	-- Pure number: a tag wins over a nickname prefix, so "sp 145" always
+	-- watches the player that is labelled [#145].
+	if string.match(Name, "^%d+$") then
+		local reg = getgenv()[VR_ID_KEY]
+		if type(reg) == "table" and type(reg.byName) == "table" then
+			local wanted = tonumber(Name)
+			for plrName, id in pairs(reg.byName) do
+				if id == wanted then
+					local plr = Players:FindFirstChild(plrName)
+					if plr then
+						Found[#Found + 1] = plr
+						return Found
+					end
+				end
+			end
+		end
+	end
 	for _,v in pairs(Players:GetPlayers()) do
 		if Name:sub(0,1) == '@' then
 			if string.sub(string.lower(v.Name),1,Len-1) == Name:sub(2) then
@@ -8268,7 +8389,7 @@ addcmd('nolocate',{'unlocate'},function(args, speaker)
 end)
 
 viewing = nil
-addcmd('view',{'spectate'},function(args, speaker)
+addcmd('view',{'spectate','sp'},function(args, speaker)
 	StopFreecam()
 	local players = getPlayer(args[1], speaker)
 	for i,v in pairs(players) do
@@ -8303,7 +8424,7 @@ addcmd('viewpart',{'viewp'},function(args, speaker)
 	end
 end)
 
-addcmd('unview',{'unspectate'},function(args, speaker)
+addcmd('unview',{'unspectate','spoff','unsp'},function(args, speaker)
 	StopFreecam()
 	if viewing ~= nil then
 		viewing = nil
@@ -9074,7 +9195,7 @@ addcmd('un2022materials',{'unuse2022materials'},function(args, speaker)
 	end
 end)
 
-addcmd("goto", {"to"}, function(args, speaker)
+addcmd("goto", {"to", "tp"}, function(args, speaker)
 	local character = speaker and speaker.Character
 	local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
 	if humanoid == nil then return end
@@ -9425,7 +9546,7 @@ addcmd("unorbit", {}, function(args, speaker)
 end)
 
 
-addcmd('freeze',{'fr'},function(args, speaker)
+addcmd('freeze',{'fr','fz'},function(args, speaker)
 	local players = getPlayer(args[1], speaker)
 	if players ~= nil then
 		for i,v in pairs(players) do
@@ -9441,7 +9562,7 @@ addcmd('freeze',{'fr'},function(args, speaker)
 end)
 
 
-addcmd('thaw',{'unfreeze','unfr'},function(args, speaker)
+addcmd('thaw',{'unfreeze','unfr','unfz'},function(args, speaker)
 	local players = getPlayer(args[1], speaker)
 	if players ~= nil then
 		for i,v in pairs(players) do
@@ -11904,7 +12025,25 @@ addcmd("chatlogswebhook", {"logswebhook"}, function(args, speaker)
 end)
 
 flinging = false
+-- With an argument: fling ANOTHER player through Adrenalin.win (one-shot).
+-- Without one: the classic self-fling below, untouched.
 addcmd('fling',{},function(args, speaker)
+	if args[1] and args[1] ~= "" then
+		local api = getgenv().AdrenalinAPI
+		if type(api) ~= "table" then
+			return notify('Adrenalin', 'Adrenalin.win is not running')
+		end
+		local names = getPlayer(args[1], speaker)
+		local name = names[1]
+		if not name then return notify('Fling', 'Player not found') end
+		local state, err = api.fling(name)
+		if state then
+			notify('Fling', 'Flinging ' .. name)
+		else
+			notify('Fling', tostring(err or 'Failed'))
+		end
+		return
+	end
 	flinging = false
 	for _, child in next, speaker.Character:GetDescendants() do
 		if child:IsA("BasePart") then
@@ -11953,6 +12092,98 @@ addcmd('unfling',{'nofling'},function(args, speaker)
 			v:Destroy()
 		end
 	end
+end)
+
+-- ============================================================
+-- Adrenalin.win bridge. Every command below only works while Adrenalin.win is
+-- executed in the same server. They call Adrenalin's own functions (the same
+-- ones its buttons call), so the panel and the command line never disagree.
+-- Targets accept a nickname or the shared [#id] tag.
+-- ============================================================
+function adrenalinApi()
+	local api = getgenv().AdrenalinAPI
+	if type(api) ~= "table" then
+		notify('Adrenalin', 'Run Adrenalin.win first')
+		return nil
+	end
+	return api
+end
+
+function bridgeTarget(args, speaker, label)
+	if not args[1] or args[1] == "" then
+		notify(label, 'Enter a nickname or an id')
+		return nil
+	end
+	local names = getPlayer(args[1], speaker)
+	local name = names[1]
+	if not name then
+		notify(label, 'Player not found')
+		return nil
+	end
+	return Players[name]
+end
+
+function bridgeSay(label, state, value, err)
+	if state then
+		notify(label, value)
+	else
+		notify(label, tostring(err or 'Failed'))
+	end
+end
+
+addcmd('loopfling', {'lf'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Loop Fling') if not plr then return end
+	local state, err = api.startLoopFling(plr.Name)
+	bridgeSay('Loop Fling', state, 'Loop flinging ' .. plr.Name, err)
+end)
+
+addcmd('unloopfling', {'unlf', 'lfoff'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local state, err = api.stopLoopFling()
+	bridgeSay('Loop Fling', state ~= nil, 'Loop fling stopped', err)
+end)
+
+addcmd('stats', {'playerstats', 'pstats'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Stats') if not plr then return end
+	local state, err = api.showStats(plr.Name)
+	bridgeSay('Stats', state, "Opened " .. plr.Name .. "'s stats", err)
+end)
+
+addcmd('aj', {'antijump'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Anti-Jump') if not plr then return end
+	local state, err = api.antiJump(plr.Name)
+	bridgeSay('Anti-Jump', state, (state == 'on' and 'Anti-Jump ON for ' or 'Anti-Jump OFF for ') .. plr.Name, err)
+end)
+
+addcmd('mb', {'movebreak', 'movementbreaker'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Movement Breaker') if not plr then return end
+	local state, err = api.movementBreaker(plr.Name)
+	bridgeSay('Movement Breaker', state, (state == 'on' and 'Movement Breaker ON for ' or 'Movement Breaker OFF for ') .. plr.Name, err)
+end)
+
+addcmd('sbs', {'speedboostslow', 'sbslow'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Speed Boost') if not plr then return end
+	local state, err = api.speedBoost(plr.Name, 'slow')
+	bridgeSay('Speed Boost', state, (state == 'on' and 'Slow boost ON for ' or 'Slow boost OFF for ') .. plr.Name, err)
+end)
+
+addcmd('sbm', {'speedboostmedium', 'sbmed'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Speed Boost') if not plr then return end
+	local state, err = api.speedBoost(plr.Name, 'medium')
+	bridgeSay('Speed Boost', state, (state == 'on' and 'Medium boost ON for ' or 'Medium boost OFF for ') .. plr.Name, err)
+end)
+
+addcmd('sbf', {'speedboostfast', 'sbfast'}, function(args, speaker)
+	local api = adrenalinApi() if not api then return end
+	local plr = bridgeTarget(args, speaker, 'Speed Boost') if not plr then return end
+	local state, err = api.speedBoost(plr.Name, 'fast')
+	bridgeSay('Speed Boost', state, (state == 'on' and 'Fast boost ON for ' or 'Fast boost OFF for ') .. plr.Name, err)
 end)
 
 addcmd('togglefling',{},function(args, speaker)
